@@ -272,7 +272,7 @@ let Settings: [Setting] = {
             defaultValueInt: 200
         ),
         Setting(
-            name: "Right Sidebar Background",
+            name: "Apps Sidebar Background",
             icon: "sidebar.right",
             category: catAppearance,
             type: "dropdown",
@@ -598,7 +598,7 @@ let Settings: [Setting] = {
     #if os(macOS)
     s.append(
         Setting(
-            name: "Right Sidebar",
+            name: "Apps Sidebar",
             icon: "sidebar.right",
             category: catSidebar,
             type: "toggle",
@@ -609,7 +609,7 @@ let Settings: [Setting] = {
     s.append(
         Setting(
             name: "Theme",
-            icon: "paintbrush",
+            icon: "paintbrush.pointed",
             category: catAppearance,
             type: "dropdownString",
             appStorageKey: "themePreference",

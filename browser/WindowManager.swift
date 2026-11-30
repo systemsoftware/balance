@@ -85,7 +85,13 @@ final class BrowserTabModel: ObservableObject, Identifiable, Hashable {
 final class BrowserWindowModel: ObservableObject, Identifiable {
     var id: String
     @Published var tabs: [BrowserTabModel]
-    @Published var activeTabID: String
+    @Published var activeTabID: String {
+        didSet {
+            if oldValue != activeTabID {
+                MemoryStorage.shared.showTabOverview = false
+            }
+        }
+    }
     var frameString: String?
 
     init(id: String = UUID().uuidString, tabs: [BrowserTabModel], activeTabID: String? = nil, frameString: String? = nil) {
@@ -105,7 +111,13 @@ final class WindowManager: ObservableObject {
     static let shared = WindowManager()
 
     @Published var browserWindows: [BrowserWindowModel] = []
-    @Published var activeWindowID: String?
+    @Published var activeWindowID: String? {
+        didSet {
+            if oldValue != activeWindowID {
+                MemoryStorage.shared.showTabOverview = false
+            }
+        }
+    }
 
     // Flat compatibility view; browserWindows remains the single source of truth.
     var windows: [BrowserState] {

@@ -14,6 +14,11 @@ struct TabsToolbarButton: View {
         }
         .frame(width: expandedLabel ? nil : 40, height: 40)
         .disabled(windowManager.windows.count <= 1)
+        .onChange(of: windowManager.windows.count) { _, n in
+            if n <= 1 {
+                MemoryStorage.shared.showTabOverview = false
+            }
+        }
         .buttonStyle(.plain)
     }
 }
