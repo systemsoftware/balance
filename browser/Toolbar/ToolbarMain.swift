@@ -1,5 +1,4 @@
 import SwiftUI
-internal import UniformTypeIdentifiers
 import WebKit
 
 enum ToolbarItemType: String, Codable, CaseIterable, Identifiable {
@@ -32,6 +31,7 @@ enum ToolbarItemType: String, Codable, CaseIterable, Identifiable {
     case wordCount
     case translate
     case tabs
+    case divider
     
     var name: String {
         
@@ -115,6 +115,7 @@ enum ToolbarItemType: String, Codable, CaseIterable, Identifiable {
         case .wordCount: "text.quote"
         case .translate: "translate"
         case .tabs: "square.on.square"
+        case .divider: "square.and.line.vertical.and.square"
         }
     }
 }
@@ -174,8 +175,6 @@ struct BrowserToolbar: View {
     
     @State private var showAddRemoveMenu = false
     
-    @State private var draggedItemID: UUID?
-    
     @State var showEdit = false
     @State var editSection = 0
 
@@ -186,6 +185,72 @@ struct BrowserToolbar: View {
     @EnvironmentObject var windowManager: WindowManager
 
     private var hasCompactHeight: Bool { verticalSizeClass == .compact }
+    
+    @Namespace var toolbarNamespace
+    @State private var toolbarItemFrames: [UUID: CGRect] = [:]
+    @GestureState private var toolbarDrag: DragGesture.Value?
+
+    private var dropTargetID: UUID? {
+        guard let toolbarDrag else { return nil }
+        return item(at: toolbarDrag.location)
+    }
+
+    private func item(at point: CGPoint) -> UUID? {
+        toolbarStore.items.first { toolbarItemFrames[$0.id]?.contains(point) == true }?.id
+    }
+
+    private func dragSource(at point: CGPoint) -> UUID? {
+        guard let id = item(at: point) else { return nil }
+        if showDrag, toolbarStore.items.first(where: { $0.id == id })?.item == .addressBar,
+           let frame = toolbarItemFrames[id], point.x < frame.maxX - 22 {
+            return nil
+        }
+        return id
+    }
+
+    private var automaticDividers: some View {
+        let items = toolbarStore.items
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(items.indices.dropLast()), id: \.self) { index in
+                let leading = items[index]
+                let trailing = items[index + 1]
+                if leading.item != .spacer, leading.item != .divider,
+                   trailing.item != .spacer, trailing.item != .divider,
+                   let first = toolbarItemFrames[leading.id],
+                   let second = toolbarItemFrames[trailing.id] {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.22))
+                        .frame(width: 1, height: 16)
+                        .position(
+                            x: (min(first.maxX, second.maxX) + max(first.minX, second.minX)) / 2,
+                            y: (first.midY + second.midY) / 2
+                        )
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(toolbarNamespace))
+            .updating($toolbarDrag) { value, state, _ in
+                guard dragSource(at: value.startLocation) != nil else { return }
+                state = value
+            }
+            .onEnded { value in
+                guard let sourceID = dragSource(at: value.startLocation),
+                      let targetID = item(at: value.location),
+                      sourceID != targetID else { return }
+                withAnimation {
+                    _ = toolbarStore.move(sourceID, toPositionOf: targetID)
+                }
+            }
+    }
+    
+    // 0 = unified, 1 = individual, 2 = none
+    @AppStorage("toolbarBgType") var bg = 0
+    @AppStorage("toolbarAutoDividers") var autoDividers = false
     
     var body: some View {
         
@@ -198,72 +263,101 @@ struct BrowserToolbar: View {
             }
 #endif
             if !toolbarStore.items.isEmpty {
-                ForEach(toolbarStore.items) { entry in
-                    
-                    BrowserToolbarItem(
-                        item: entry.item,
-                        inactiveItems: inactiveToolbarItems,
-                        browserState: browserState,
-                        sidebarStore: sidebarStore,
-                        bookmarkStore: bookmarkStore,
-                        location: $location,
-                        urlInput: $urlInput,
-                        showTrustInfo: $showTrustInfo,
-                        activeSheet: $activeSheet,
-                        summarizing: $summarizing,
-                        splitURL: $splitURL,
-                        splitState: splitState,
-                        focusAddressOnAppear: focusAddressOnAppear,
-                        isPrivate: isPrivate,
-                        profileIcon: profileIcon,
-                        profileName: profileName,
-                        showReader: $showReader,
-                        submitURL: submitURL,
-                        scanEvents: scanEvents
-                    )
-                    
-                    .padding(Layout.controlPadding)
-                    .modifier(ToolbarDragSource(entry: entry, draggedItemID: $draggedItemID))
-                    .onDrop(
-                        of: [.plainText],
-                        delegate: ToolbarDropDelegate(
-                            targetID: entry.id,
-                            store: toolbarStore,
-                            draggedItemID: $draggedItemID
-                        )
-                    )
-                    .contextMenu {
-                        
-                        Button("Reload") {
-                            browserState.webView?.reload()
-                        }
-                        
-                        Divider()
-                        
-                        Button("Copy URL") {
-                            if let url = browserState.webView?.url {
-                                PlatformApplication.copy(url.absoluteString)
+                GlassEffectContainer {
+                    HStack {
+                        ForEach(toolbarStore.items) { entry in
+                            
+                            BrowserToolbarItem(
+                                item: entry.item,
+                                inactiveItems: inactiveToolbarItems,
+                                browserState: browserState,
+                                sidebarStore: sidebarStore,
+                                bookmarkStore: bookmarkStore,
+                                location: $location,
+                                urlInput: $urlInput,
+                                showTrustInfo: $showTrustInfo,
+                                activeSheet: $activeSheet,
+                                summarizing: $summarizing,
+                                splitURL: $splitURL,
+                                splitState: splitState,
+                                focusAddressOnAppear: focusAddressOnAppear,
+                                isPrivate: isPrivate,
+                                profileIcon: profileIcon,
+                                profileName: profileName,
+                                showReader: $showReader,
+                                submitURL: submitURL,
+                                scanEvents: scanEvents
+                            )
+                            .glassEffect(bg == 2 ? .identity : .regular, in: BackgroundShape())
+                            .glassEffectUnion(id: bg == 0 ? "toolbar-item" : "toolbar-item-\(entry.item)", namespace: toolbarNamespace)
+                            .padding(Layout.controlPadding)
+                            .padding(.trailing, entry.item == .addressBar && showDrag ? 22 : 0)
+                            .overlay(alignment: .trailing) {
+                                if entry.item == .addressBar && showDrag {
+                                    Image(systemName: "line.3.horizontal")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(4)
+                                        .help("Drag to move the address bar")
+                                }
                             }
-                        }
-                        
-                        Divider()
-                        
-                        Button("Close Other Tabs") {
-                            windowManager.closeOtherTabs(except: browserState.tabID)
-                        }
-                        
-                        Divider()
-                        
-                        Button {
-                            showEdit = true
-                        } label: {
-                            Text("Customize Toolbar...")
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .named(toolbarNamespace))
+                            } action: { frame in
+                                toolbarItemFrames[entry.id] = frame
+                            }
+                            .onDisappear {
+                                toolbarItemFrames.removeValue(forKey: entry.id)
+                            }
+                            .overlay {
+                                if dropTargetID == entry.id {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .contextMenu {
+                                
+                                Button("Reload") {
+                                    browserState.webView?.reload()
+                                }
+                                
+                                Divider()
+                                
+                                Button("Copy URL") {
+                                    if let url = browserState.webView?.url {
+                                        PlatformApplication.copy(url.absoluteString)
+                                    }
+                                }
+                                
+                                Divider()
+                                
+                                Button("Close Other Tabs") {
+                                    windowManager.closeOtherTabs(except: browserState.tabID)
+                                }
+                                
+                                Divider()
+                                
+                                Button {
+                                    showEdit = true
+                                } label: {
+                                    Text("Customize Toolbar...")
+                                }
+                            }
+                            
                         }
                     }
-                    
-                    
+                    .coordinateSpace(name: toolbarNamespace)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(reorderGesture)
+                }
+                .overlay {
+                    if autoDividers {
+                        automaticDividers
+                    }
                 }
             } else {
+                
                 EmptyView()
                     .contextMenu {
                         
@@ -290,99 +384,113 @@ struct BrowserToolbar: View {
             attachmentAnchor: .rect(.bounds),
             arrowEdge: toolbarLocation == 0 ? .top : .bottom
         ) {
-            ScrollView {
-                VStack(alignment: .center, spacing: 16) {
-                    Text("Customize Toolbar")
-                        .font(.headline)
-                    
-                    Picker("", selection: $editSection.animation(.bouncy)) {
-                        Text("Add").tag(0)
-                        Text("Remove").tag(1)
-                        Text("Options").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    
-                    //          ScrollView {
-                    switch editSection {
-                    case 0:
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(ToolbarItemType.allCases) { newItem in
-                                if newItem == .spacer || !toolbarStore.contains(newItem) {
-                                    Button {
-                                        withAnimation(.bouncy) {
-                                            toolbarStore.add(newItem)
-                                        }
-                                    } label: {
-                                        HStack {
-                                            Image(systemName: newItem.systemImage)
-                                                .foregroundStyle(.secondary)
-                                            Text(newItem.name)
-                                            Spacer()
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.vertical, 6)
-                                    .padding(.horizontal, 8)
-                                    .background(Color.primary.opacity(0.001))
-                                    .cornerRadius(6)
-                                }
-                            }
-                        }
-                        
-                    case 1:
-                        if toolbarStore.items.isEmpty {
-                            Text("No items to remove")
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 6)
-                        } else {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(toolbarStore.items) { removeEntry in
-                                    Button {
-                                        withAnimation(.bouncy) {
-                                            toolbarStore.remove(id: removeEntry.id)
-                                        }
-                                    } label: {
-                                        HStack {
-                                            Image(systemName: removeEntry.item.systemImage)
-                                                .foregroundStyle(.red)
-                                            Text(removeEntry.item.name)
-                                            Spacer()
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.vertical, 6)
-                                    .padding(.horizontal, 8)
-                                    .background(Color.primary.opacity(0.001))
-                                    .cornerRadius(6)
-                                }
-                            }
-                        }
-                        
-                    default:
-                        Toggle(isOn: $showDrag) {
-                            Text("Show Address Bar Drag Handle")
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    //      }
-                    //          .animation(.bouncy, value: editSection)
-                    Text("Drag toolbar items to reorder them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
-            }
-            .scrollIndicators(.visible)
-            .fittedMenuPopover(
-                minHeight: hasCompactHeight ? 240 : 420,
-                idealHeight: hasCompactHeight ? 320 : 520,
-                maxHeight: hasCompactHeight ? 360 : 580
-            )
+            customizationPopover
         }
+    }
+
+    private var customizationPopover: some View {
+        let height: CGFloat = hasCompactHeight ? 320 : 520
+
+        return CustomizationPopover(
+            title: "Customize Toolbar",
+            footer: editSection == 1 && !toolbarStore.items.isEmpty
+                ? "Drag items in the toolbar to reorder them."
+                : nil
+        ) {
+            Picker("Toolbar customization", selection: $editSection) {
+                Text("Add").tag(0)
+                Text("Remove").tag(1)
+                Text("Options").tag(2)
+            }
+            .labelsHidden()
+        } content: {
+            switch editSection {
+            case 0:
+                CustomizationItemList {
+                    ForEach(ToolbarItemType.allCases) { item in
+                        if item == .spacer || item == .divider || !toolbarStore.contains(item) {
+                            CustomizationItemButton(title: item.name, icon: item.systemImage) {
+                                withAnimation(.bouncy) {
+                                    toolbarStore.add(item)
+                                }
+                            }
+                        }
+                    }
+                }
+            case 1:
+                if toolbarStore.items.isEmpty {
+                    CustomizationEmptyState(title: "No items to remove", icon: "minus.circle")
+                } else {
+                    CustomizationItemList {
+                        ForEach(toolbarStore.items) { entry in
+                            CustomizationItemButton(
+                                title: entry.item.name,
+                                icon: entry.item.systemImage,
+                                removesItem: true
+                            ) {
+                                withAnimation(.bouncy) {
+                                    toolbarStore.remove(id: entry.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            default:
+                toolbarCustomizationOptions
+            }
+        }
+        .fittedMenuPopover(minHeight: height, idealHeight: height, maxHeight: height)
+    }
+
+    @AppStorage("showNewTabButton") var showNewTabButton: Bool = true
+    
+    private var toolbarCustomizationOptions: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ToolbarSetting(title:"Address Bar Drag Handle") {
+                    Toggle("", isOn: $showDrag)
+                        .toggleStyle(.switch)
+                        .padding(10)
+                }
+                
+                
+                ToolbarSetting(title:"Show New Tab Button") {
+                    Toggle("", isOn: $showNewTabButton)
+                        .toggleStyle(.switch)
+                        .padding(10)
+                }
+                
+                ToolbarSetting(title: "Automatic Dividers") {
+                    Toggle("", isOn: $autoDividers)
+                        .toggleStyle(.switch)
+                        .padding(10)
+                }
+                
+                ToolbarSetting(title:"Position") {
+                    Picker("", selection: $toolbarLocation) {
+                        Text("Top").tag(0)
+                        Text("Bottom").tag(1)
+                    }
+                    .pickerStyle(.menu)
+                    .padding(10)
+                    .tint(.primary)
+                }
+                
+
+                ToolbarSetting(title: "Background") {
+                    Picker("", selection: $bg) {
+                        Text("Unified").tag(0)
+                        Text("Individual").tag(1)
+                        Text("None").tag(2)
+                    }
+                    .pickerStyle(.menu)
+                    .padding(10)
+                    .tint(.primary)
+                }
+            }
+            .padding(16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var inactiveToolbarItems: [ToolbarItemType] {
@@ -419,14 +527,13 @@ struct BrowserToolbar: View {
         let scanEvents: () async -> Void
         
         @State var t = ""
-        
+                
         @State var showSuggestions = false
         @AppStorage("toolbarLocation") private var toolbarLocation = 0
         @AppStorage("tabMode", store: Config.sharedDefaults) private var tabMode = 0
         @AppStorage(AutofillPreferences.enabledKey, store: Config.sharedDefaults)
         private var autofillEnabled = true
         
-        @AppStorage("toolbarBackgrounds") private var toolbarBackgrounds = true
         
         @ViewBuilder private var toolbarContent: some View {
             HStack {
@@ -616,6 +723,8 @@ struct BrowserToolbar: View {
                         .disabled(location == nil)
                 case .tabs:
                     TabsToolbarButton(expandedLabel: expandedLabel)
+                case .divider:
+                    ToolbarDivider()
                 }
             }
         }
@@ -624,7 +733,8 @@ struct BrowserToolbar: View {
             if expandedLabel {
                 toolbarContent
             } else {
-                toolbarContent.glassEffect(toolbarBackgrounds && item != .spacer ? .regular.interactive() : .identity)
+                toolbarContent
+           //     .glassEffect(toolbarBackgrounds && item != .spacer ? .regular.interactive() : .identity)
             }
         }
         
@@ -632,32 +742,18 @@ struct BrowserToolbar: View {
     }
 }
 
-private struct ToolbarDragSource: ViewModifier {
-    let entry: ToolbarEntry
-    @Binding var draggedItemID: UUID?
-    
-    @AppStorage("showToolbarDragHandle") private var showDrag = false
 
-    func body(content: Content) -> some View {
-        if entry.item == .addressBar && showDrag {
-            HStack(spacing: 4) {
-                content
-                Image(systemName: "line.3.horizontal")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(4)
-                    .contentShape(Rectangle())
-                    .help("Drag to move the address bar")
-                    .accessibilityLabel("Move Address Bar")
-                    .onDrag { dragProvider() }
-            }
-        } else {
-            content.onDrag { dragProvider() }
+struct ToolbarSetting<TrailingContent: View>: View {
+    
+    var title: String
+    @ViewBuilder let trailing: () -> TrailingContent
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            trailing()
         }
     }
-
-    private func dragProvider() -> NSItemProvider {
-        draggedItemID = entry.id
-        return NSItemProvider(object: entry.id.uuidString as NSString)
-    }
+    
 }

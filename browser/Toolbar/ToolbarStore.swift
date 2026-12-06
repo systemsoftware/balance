@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-internal import UniformTypeIdentifiers
 internal import Combine
 
 
@@ -81,51 +80,23 @@ final class ToolbarStore: ObservableObject {
         items.contains { $0.item == item }
     }
 
-    func move(_ draggedID: UUID, before targetID: UUID) {
+    @discardableResult
+    func move(_ draggedID: UUID, toPositionOf targetID: UUID) -> Bool {
         guard draggedID != targetID,
               let from = items.firstIndex(where: { $0.id == draggedID }),
-              let target = items.firstIndex(where: { $0.id == targetID }) else { return }
+              let target = items.firstIndex(where: { $0.id == targetID }) else {
+            return false
+        }
 
         items.move(
             fromOffsets: IndexSet(integer: from),
             toOffset: target > from ? target + 1 : target
         )
-    }
-    
-    func count() -> Int {
-        return items.count
-    }
-}
-
-struct ToolbarDropDelegate: DropDelegate {
-    let targetID: UUID
-    let store: ToolbarStore
-    @Binding var draggedItemID: UUID?
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggedItemID != nil &&
-            info.hasItemsConforming(to: [UTType.plainText.identifier])
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info) else {
-            return DropProposal(operation: .forbidden)
-        }
-        return DropProposal(operation: .move)
-    }
-    
-    func performDrop(info: DropInfo) -> Bool {
-        guard validateDrop(info: info) else { return false }
-        draggedItemID = nil
-        store.save()
+        save()
         return true
     }
-    
-    func dropEntered(info: DropInfo) {
-        guard let draggedItemID, draggedItemID != targetID else { return }
-        
-        withAnimation(.default) {
-            store.move(draggedItemID, before: targetID)
-        }
+
+    func count() -> Int {
+        return items.count
     }
 }

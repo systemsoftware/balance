@@ -412,7 +412,8 @@ struct ContentView: View {
                     showReader: $showReader
                 )
                 .padding(.horizontal, isCompact ? 3 : Layout.outerPadding)
-                .padding(.vertical, usesCompactTitlebar ? 10 : (isCompact ? 4 : 8))
+                .padding(.top, usesCompactTitlebar ? 10 : (isCompact ? 4 : 8))
+                .padding(.bottom, usesCompactTitlebar ? 8 : (isCompact ? 2 : 6))
                 .frame(maxWidth: .infinity)
             }
             
@@ -465,7 +466,7 @@ struct ContentView: View {
                             ZStack(alignment: .topTrailing) {
                                 BrowserWebView(request:URLRequest(url: location ?? URL(string:homepage) ?? URL(string:"about:blank")!), state: browserState, priv:priv, profile:bProfile, userAgent: userAgent)
                                     .id(browserState.webViewIdentity)
-                                    .glassEffect(in: RoundedRectangle(cornerRadius: isCompact ? 14 : Layout.cornerRadius))
+                                    .glassEffect( themePreference == "match" ? .identity : .regular, in: RoundedRectangle(cornerRadius: isCompact ? 14 : Layout.cornerRadius))
                                     .clipShape(RoundedRectangle(cornerRadius: isCompact ? 14 : Layout.cornerRadius))
                                     .onChange(of: browserState.url) { oldValue, newValue in
                                         handleURLChange(from: oldValue, to: newValue)
@@ -641,15 +642,18 @@ struct ContentView: View {
                                               sidebarBounceCounts[item.id, default: 0] += 1
                                               toggleSidebar(sidebarTargetURL(for: item))
                                         }) {
-                                            if item.icon.starts(with: "https") {
-                                                Favicon(item.icon, width: isCompact ? 17 : Layout.sidebarIconSize, height: isCompact ? 17 : Layout.sidebarIconSize)
-                                                    .padding(isCompact ? 7 : Layout.sidebarIconPadding)
-                                            } else {
-                                                Image(systemName: item.icon)
-                                                    .font(.system(size: isCompact ? 17 : Layout.sidebarIconSize, weight: .regular))
-                                                    .frame(width: isCompact ? 17 : Layout.sidebarIconSize, height: isCompact ? 17 : Layout.sidebarIconSize)
-                                                    .padding(isCompact ? 7 : Layout.sidebarIconPadding)
+                                            Group {
+                                                if item.icon.starts(with: "https") {
+                                                    Favicon(item.icon, width: isCompact ? 17 : Layout.sidebarIconSize, height: isCompact ? 17 : Layout.sidebarIconSize)
+                                                        .padding(isCompact ? 7 : Layout.sidebarIconPadding)
+                                                } else {
+                                                    Image(systemName: item.icon)
+                                                        .font(.system(size: isCompact ? 17 : Layout.sidebarIconSize, weight: .regular))
+                                                        .frame(width: isCompact ? 17 : Layout.sidebarIconSize, height: isCompact ? 17 : Layout.sidebarIconSize)
+                                                        .padding(isCompact ? 7 : Layout.sidebarIconPadding)
+                                                }
                                             }
+                                            .foregroundColor(sidebarTargetURL(for: item) == sidebarURL ? .accentColor : .primary)
                                         }
                                         .symbolEffect(
                                             .bounce.byLayer,
@@ -1086,38 +1090,34 @@ struct ContentView: View {
     // MARK: - Helper Methods
 
     
-    @ViewBuilder
     private var addSidebarPopover: some View {
-        VStack(alignment: .center, spacing: 16) {
-            Text("Add Sidebar Item")
-                .font(.headline)
+        let height: CGFloat = hasCompactHeight ? 300 : 440
 
-            Picker("", selection: $addIndex.animation(.bouncy)) {
+        return CustomizationPopover(title: "Add Sidebar Item") {
+            Picker("Sidebar item type", selection: $addIndex) {
                 Text("Built-in").tag(0)
-                Text("Remote page").tag(1)
+                Text("Remote Page").tag(1)
             }
-            .pickerStyle(.segmented)
-
+            .labelsHidden()
+        } content: {
             if addIndex == 0 {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(availableBuiltInSidebar) { builtIn in
-                            builtInSidebarButton(for: builtIn)
+                if availableBuiltInSidebar.isEmpty {
+                    CustomizationEmptyState(
+                        title: "All built-in items are in your sidebar",
+                        icon: "checkmark.circle"
+                    )
+                } else {
+                    CustomizationItemList {
+                        ForEach(availableBuiltInSidebar) { item in
+                            builtInSidebarButton(for: item)
                         }
                     }
                 }
-                .scrollIndicators(.visible)
             } else {
                 remoteSidebarItemForm
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 20)
-        .fittedMenuPopover(
-            minHeight: hasCompactHeight ? 220 : 340,
-            idealHeight: hasCompactHeight ? 300 : 440,
-            maxHeight: hasCompactHeight ? 340 : 520
-        )
+        .fittedMenuPopover(minHeight: height, idealHeight: height, maxHeight: height)
     }
 
     private var availableBuiltInSidebar: [SidebarItem] {
@@ -1134,58 +1134,75 @@ struct ContentView: View {
             options: .regularExpression
         )
 
-        return Button {
+        return CustomizationItemButton(title: title, icon: item.icon) {
             guard let view = item.view else { return }
             withAnimation(.bouncy) {
                 sidebarStore.add(SidebarItem(icon: item.icon, view: view))
             }
             showAddPopover = false
-        } label: {
-            HStack {
-                Image(systemName: item.icon)
-                    .frame(width: 20)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                Spacer()
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background(Color.primary.opacity(0.001))
-        .cornerRadius(6)
     }
 
     private var remoteSidebarItemForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("https://example.com", text: $userInput)
-                .autocorrectionDisabled()
-#if os(iOS)
-                .textInputAutocapitalization(.never)
-#endif
-                .textFieldStyle(.roundedBorder)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Page URL")
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityHidden(true)
 
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) {
-                    showAddPopover = false
-                }
-                .tint(.primary)
-                Button("Add") {
-                    
-                    if !userInput.hasPrefix("http://") && !userInput.hasPrefix("https://") && !userInput.hasPrefix("file://") {
-                        userInput = "https://" + userInput
+                    HStack(spacing: 8) {
+                        Favicon(userInput, debounce: true)
+                            .accessibilityHidden(true)
+
+                        TextField("https://example.com", text: $userInput)
+                            .accessibilityLabel("Page URL")
+                            .autocorrectionDisabled()
+#if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+#endif
+                            .textFieldStyle(.plain)
+                            .onSubmit(addRemoteSidebarItem)
                     }
-                    
-                    let sidebarItemURL = URL(string: userInput) ?? URL(fileURLWithPath: userInput)
-                    sidebarStore.add(SidebarItem(icon: userInput, url: sidebarItemURL))
-                    showAddPopover = false
+                    .padding(9)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.primary.opacity(0.12))
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(userInput.isEmpty)
+
+                HStack {
+                    Spacer()
+
+                    Button("Cancel", role: .cancel) {
+                        showAddPopover = false
+                    }
+
+                    Button("Add Page", action: addRemoteSidebarItem)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(userInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
+            .padding(16)
         }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func addRemoteSidebarItem() {
+        let input = userInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+
+        if input.hasPrefix("http://") || input.hasPrefix("https://") || input.hasPrefix("file://") {
+            userInput = input
+        } else {
+            userInput = "https://" + input
+        }
+
+        let sidebarItemURL = URL(string: userInput) ?? URL(fileURLWithPath: userInput)
+        sidebarStore.add(SidebarItem(icon: userInput, url: sidebarItemURL))
+        showAddPopover = false
     }
 
     private func builtInViewName(for url: URL?) -> String? {

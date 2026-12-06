@@ -194,10 +194,13 @@ let Settings: [Setting] = {
                 "https://google.com/search?q=": "Google",
                 "https://www.bing.com/search?q=": "Bing",
                 "https://duckduckgo.com/?q=": "DuckDuckGo",
-                "https://www.perplexity.ai/search/new?q=": "Perplexity",
-                "https://en.wikipedia.org/wiki/": "Wikipedia",
-                "https://search.yahoo.com/search?p=": "Yahoo",
-                "https://chatgpt.com/?q=":"ChatGPT"
+                "https://www.perplexity.ai/search?q=": "Perplexity",                "https://en.wikipedia.org/wiki/Special:Search?search=": "Wikipedia",                "https://search.yahoo.com/search?p=": "Yahoo",
+                "https://chatgpt.com/?q=":"ChatGPT",
+                "https://www.ecosia.org/search?q=":"Ecosia",
+                "https://search.brave.com/search?q=": "Brave Search",
+                "https://www.startpage.com/sp/search?query=": "Startpage",
+                "https://kagi.com/search?q=": "Kagi",
+                "https://scholar.google.com/scholar?q=": "Google Scholar",
             ])
         ),
         Setting(
@@ -243,16 +246,6 @@ let Settings: [Setting] = {
             dropdownOptions: .staticOptions([0: "Top", 1: "Slide Over", 2: "Vertical", 3:"Hidden", 4: "Bottom", 5: "Compact", 6:"Compact Vertical"])
         ),
         Setting(
-            name: "Toolbar Position",
-            icon: "rectangle.grid.1x2.fill",
-            category: catAppearance,
-            type: "dropdown",
-            appStorageKey: "toolbarLocation",
-            syncGroup: SyncOptions.toolbar,
-            defaultValueInt: 0,
-            dropdownOptions: .staticOptions([0: "Top", 1: "Bottom"])
-        ),
-        Setting(
             name: "Spaces",
             icon: "rectangle.on.rectangle.angled",
             category: catBrowsing,
@@ -272,16 +265,6 @@ let Settings: [Setting] = {
             defaultValueInt: 200
         ),
         Setting(
-            name: "Apps Sidebar Background",
-            icon: "sidebar.right",
-            category: catAppearance,
-            type: "dropdown",
-            appStorageKey: "sidebarBackgroundType",
-            syncGroup: SyncOptions.sidebar,
-            defaultValueInt: 1,
-            dropdownOptions: .staticOptions([0: "None", 1:"Unified", 2: "Individual"])
-        ),
-        Setting(
             name: "Background Shape",
             icon: "square.on.circle",
             category: catAppearance,
@@ -299,24 +282,7 @@ let Settings: [Setting] = {
             defaultValueBool: true,
         ),
         Setting(
-            name: "Toolbar Background",
-            icon: "hammer.circle",
-            category: catAppearance,
-            type: "toggle",
-            appStorageKey: "toolbarBackgrounds",
-            syncGroup: SyncOptions.toolbar,
-            defaultValueBool: true,
-        ),
-        Setting(
-            name: "Show New Tab Button",
-            icon: "plus.rectangle.on.rectangle",
-            category: catAppearance,
-            type: "toggle",
-            appStorageKey: "showNewTabButton",
-            defaultValueBool: true,
-        ),
-        Setting(
-            name: "Right Sidebar Width",
+            name: "Apps Sidebar Width",
             icon: "arrow.left.and.right",
             category: catSidebar,
             type: "slider",
@@ -326,6 +292,25 @@ let Settings: [Setting] = {
             sliderMin: 100,
             defaultValueInt: 345
         ),
+        Setting(
+            name: "Apps Sidebar Background",
+            icon: "sidebar.right",
+            category: catSidebar,
+            type: "dropdown",
+            appStorageKey: "sidebarBackgroundType",
+            syncGroup: SyncOptions.sidebar,
+            defaultValueInt: 1,
+            dropdownOptions: .staticOptions([0: "None", 1:"Unified", 2: "Individual"])
+        ),
+            Setting(
+                name: "Apps Sidebar",
+                icon: "sidebar.right",
+                category: catSidebar,
+                type: "toggle",
+                appStorageKey: "showSidebar",
+                syncGroup: SyncOptions.sidebar,
+                defaultValueBool: true
+            ),
         Setting(
             name: "Temperature",
             icon: "thermometer",
@@ -596,16 +581,6 @@ let Settings: [Setting] = {
     ]
 
     #if os(macOS)
-    s.append(
-        Setting(
-            name: "Apps Sidebar",
-            icon: "sidebar.right",
-            category: catSidebar,
-            type: "toggle",
-            appStorageKey: "showSidebar",
-            syncGroup: SyncOptions.sidebar,
-            defaultValueBool: true
-        ))
     s.append(
         Setting(
             name: "Theme",
