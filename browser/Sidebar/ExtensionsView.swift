@@ -230,8 +230,9 @@ struct ExtensionsView: View {
         
         Task {
             do {
-                let crxFile = try await CRXInstaller.download(from: url)
-                try await CRXInstaller.install(from: crxFile, originalURL: url)
+                let download = try await CRXInstaller.download(from: url)
+                defer { try? FileManager.default.removeItem(at: download.file) }
+                try await CRXInstaller.install(download)
                 await MainActor.run {
                     isInstalling = false
                 }
@@ -297,9 +298,14 @@ struct ExtensionsView: View {
     }
 
     private func chromeExtensionID(for context: WKWebExtensionContext) -> String? {
-        let directoryName = context.baseURL.lastPathComponent
-        if directoryName.range(of: #"^[a-p]{32}$"#, options: .regularExpression) != nil {
-            return directoryName
+        if let url = manager.installationURL(for: context) {
+            if let id = ExtensionStorage.chromeStoreIdentity(at: url) {
+                return id
+            }
+            // Older Store installations used the ID as the directory name.
+            if ExtensionStorage.isChromeStoreID(url.lastPathComponent) {
+                return url.lastPathComponent
+            }
         }
 
         guard let encodedKey = context.webExtension.manifest["key"] as? String,
@@ -340,16 +346,9 @@ struct ExtensionsView: View {
         Task {
             do {
                 let crx = try await CRXInstaller.download(from: url)
-                defer { try? FileManager.default.removeItem(at: crx) }
-                try await CRXInstaller.install(
-                    from: crx,
-                    originalURL: url,
-                    replacing: installationURL
-                )
+                defer { try? FileManager.default.removeItem(at: crx.file) }
+                try await CRXInstaller.install(crx, replacing: installationURL)
                 await MainActor.run {
-                    // The installer has safely replaced the files and loaded the new
-                    // context, so only unload the old in-memory context now.
-                    manager.unloadExtension(context)
                     isInstalling = false
                 }
             } catch {

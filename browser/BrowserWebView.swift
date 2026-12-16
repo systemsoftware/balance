@@ -2720,6 +2720,8 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
     
     @Published var contexts: [WKWebExtensionContext] = []
     private var contextURLs: [WKWebExtensionContext: URL] = [:]
+    private var chromeNativeMessagingIDs: [WKWebExtensionContext: String] = [:]
+    private let nativeMessaging = NativeMessagingManager()
     
     @Published var popupWebView: WKWebView?
     @Published var popupContext: WKWebExtensionContext?
@@ -2829,6 +2831,19 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         completionHandler(newState, nil)
     }
     
+    func webExtensionController(_ controller: WKWebExtensionController, sendMessage message: Any,
+                                toApplicationWithIdentifier identifier: String?, for extensionContext: WKWebExtensionContext,
+                                replyHandler: @escaping (Any?, Error?) -> Void) {
+        nativeMessaging.send(message, to: identifier, from: extensionContext,
+                             chromeID: chromeNativeMessagingIDs[extensionContext], reply: replyHandler)
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, connectUsing port: WKWebExtension.MessagePort,
+                                for extensionContext: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        nativeMessaging.connect(port, from: extensionContext,
+                                chromeID: chromeNativeMessagingIDs[extensionContext], completion: completionHandler)
+    }
+
     func controller(for profile: String) -> WKWebExtensionController {
         let key = profile.isEmpty ? "default" : profile
         if let existing = controllers[key] { return existing }
@@ -2855,7 +2870,7 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
                 let profileContext = makeContext(for: context.webExtension, at: url)
                 try newController.load(profileContext)
                 grantManifestPermissions(to: profileContext)
-                contextURLs[profileContext] = url
+                registerInstallation(profileContext, at: url)
             } catch {
                 print("Failed to load context into new controller '\(key)': \(error)")
             }
@@ -2882,6 +2897,11 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
             Config.defaults.set(context.baseURL.absoluteString, forKey: baseURLKey)
         }
         return context
+    }
+
+    private func registerInstallation(_ context: WKWebExtensionContext, at url: URL) {
+        contextURLs[context] = url
+        chromeNativeMessagingIDs[context] = ExtensionStorage.chromeStoreIdentity(at: url)
     }
 
     private func grantManifestPermissions(to context: WKWebExtensionContext) {
@@ -2911,11 +2931,20 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         ExtensionStorage.loadInstalledExtensions()
     }
     
+    func reloadInstalledExtension(at url: URL) {
+        if let existing = contexts.first(where: { contextURLs[$0]?.path == url.path }) {
+            unloadExtension(existing)
+        }
+        loadExtension(from: url)
+    }
+
     func loadExtension(from url: URL) {
         Task { @MainActor in
             do {
+                guard !contextURLs.values.contains(where: { $0.path == url.path }) else { return }
+                try ExtensionStorage.prepareChromeStoreCompatibility(at: url)
                 let ext = try await WKWebExtension(resourceBaseURL: url)
-                guard !contextURLs.values.contains(url) else { return }
+                guard !contextURLs.values.contains(where: { $0.path == url.path }) else { return }
                 var representativeContext: WKWebExtensionContext?
                 var loadedControllers: [WKWebExtensionController] = []
                 for (key, controller) in controllers {
@@ -2923,7 +2952,7 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
                         let context = makeContext(for: ext, at: url)
                         try controller.load(context)
                         grantManifestPermissions(to: context)
-                        contextURLs[context] = url
+                        registerInstallation(context, at: url)
                         representativeContext = representativeContext ?? context
                         loadedControllers.append(controller)
                     } catch {
@@ -2955,6 +2984,8 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         guard let url = contextURLs[context] else { return }
         let profileContexts = contextURLs.filter { $0.value == url }.map(\.key)
         for profileContext in profileContexts {
+            chromeNativeMessagingIDs.removeValue(forKey: profileContext)
+            nativeMessaging.disconnect(context: profileContext)
             try? profileContext.webExtensionController?.unload(profileContext)
             contextURLs.removeValue(forKey: profileContext)
         }
@@ -2994,7 +3025,51 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
 // MARK: - Storage
 
 enum ExtensionStorage {
-    
+    private static let storeIdentityAttribute = "com.systemsoftware.balance.chrome-store-id"
+
+    static func isChromeStoreID(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (97...112).contains($0) }
+    }
+
+    static func chromeStoreIdentity(at url: URL) -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let count = getxattr(url.path, storeIdentityAttribute, &bytes, bytes.count, 0, XATTR_NOFOLLOW)
+        guard count == bytes.count, let id = String(bytes: bytes, encoding: .utf8),
+              isChromeStoreID(id) else { return nil }
+        return id
+    }
+
+    static func writeChromeStoreIdentity(_ id: String, at url: URL) throws {
+        // Finder and ZIPFoundation treat ZIP entries as files. Keep provenance on
+        // the installed directory itself so a package cannot supply it as a file.
+        let result = id.utf8CString.withUnsafeBytes { bytes in
+            setxattr(url.path, storeIdentityAttribute, bytes.baseAddress, bytes.count - 1, 0, XATTR_NOFOLLOW)
+        }
+        guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
+    static func prepareChromeStoreCompatibility(at url: URL) throws {
+        guard chromeStoreIdentity(at: url) == "pejdijmoenmkgeppbflobdenhhabjlaj" else { return }
+
+        // iCloud Passwords assumes these Chrome APIs exist during initialization.
+        // Guard the missing APIs so the worker can reach its native connection.
+        for filename in ["background.js", "page_popup.js", "settings.js", "completion_list.js", "content_script.js"] {
+            let script = url.appendingPathComponent(filename)
+            let values = try? script.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values?.isRegularFile == true, values?.isSymbolicLink == false else { continue }
+            let original = try String(contentsOf: script, encoding: .utf8)
+            let compatible = original
+                .replacingOccurrences(of: "chrome.privacy.services.", with: "chrome.privacy?.services?.")
+                .replacingOccurrences(of: "chrome.webNavigation.onHistoryStateUpdated.addListener",
+                                      with: "chrome.webNavigation.onHistoryStateUpdated?.addListener")
+                .replacingOccurrences(of: "chrome.webNavigation.onTabReplaced.addListener",
+                                      with: "chrome.webNavigation.onTabReplaced?.addListener")
+            if compatible != original {
+                try Data(compatible.utf8).write(to: script, options: .atomic)
+            }
+        }
+    }
+
     static func extensionsDirectory() throws -> URL {
         let base = try FileManager.default.url(
             for: .applicationSupportDirectory,
@@ -3042,14 +3117,67 @@ enum ExtensionStorage {
 // MARK: - CRX Installer
 
 enum CRXInstaller {
-    
+    struct Download {
+        let file: URL
+        fileprivate let chromeID: String?
+    }
+
+
+    private static func storeID(for url: URL?) -> String? {
+        guard let url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "https", components.host == "clients2.google.com",
+              components.port == nil, components.user == nil, components.password == nil,
+              components.path == "/service/update2/crx" else { return nil }
+        let requests = (components.queryItems ?? []).filter { $0.name == "x" }
+        guard requests.count == 1,
+              let firstField = requests[0].value?.split(separator: "&").first,
+              firstField.hasPrefix("id=") else { return nil }
+        let id = String(firstField.dropFirst(3))
+        return ExtensionStorage.isChromeStoreID(id) ? id : nil
+    }
+
+    private static func storeDownloadURL(for id: String) -> URL {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86-64"
+        #endif
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "clients2.google.com"
+        components.path = "/service/update2/crx"
+        components.queryItems = [
+            URLQueryItem(name: "response", value: "redirect"),
+            URLQueryItem(name: "os", value: "mac"),
+            URLQueryItem(name: "arch", value: arch),
+            URLQueryItem(name: "os_arch", value: arch),
+            URLQueryItem(name: "nacl_arch", value: "arm"),
+            URLQueryItem(name: "prodchannel", value: ""),
+            URLQueryItem(name: "lang", value: "en-US"),
+            URLQueryItem(name: "prod", value: "chromecrx"),
+            URLQueryItem(name: "prodversion", value: "133.0.0.0"),
+            URLQueryItem(name: "acceptformat", value: "crx2,crx3"),
+            URLQueryItem(name: "x", value: "id=\(id)&installsource=ondemand&uc")
+        ]
+        return components.url!
+    }
+
     // Download CRX
-    static func download(from url: URL) async throws -> URL {
+    static func download(from url: URL) async throws -> Download {
         let config = URLSessionConfiguration.ephemeral
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"]
         let session = URLSession(configuration: config)
         
-        let (data, response) = try await session.data(from: url)
+        let chromeID = storeID(for: url)
+        let requestURL = chromeID.map(storeDownloadURL(for:)) ?? url
+        let (data, response) = try await session.data(from: requestURL)
+        if chromeID != nil {
+            guard let finalURL = response.url, finalURL.scheme == "https",
+                  let host = finalURL.host, host == "clients2.google.com"
+                    || host.hasSuffix(".googleusercontent.com") || host.hasSuffix(".gvt1.com") else {
+                throw URLError(.redirectToNonExistentLocation)
+            }
+        }
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode != 200 {
             let body = String(data: data.prefix(200), encoding: .utf8) ?? ""
             throw NSError(domain: "CRXDownload", code: httpResponse.statusCode, userInfo: [
@@ -3062,29 +3190,18 @@ enum CRXInstaller {
             try? FileManager.default.removeItem(at: safeURL)
         }
         try data.write(to: safeURL)
-        return safeURL
+        return Download(file: safeURL, chromeID: chromeID)
     }
     
     // Install CRX (download already done)
-    static func install(
-        from crxURL: URL,
-        originalURL: URL? = nil,
-        replacing existingURL: URL? = nil
-    ) async throws {
+    static func install(from crxURL: URL) async throws {
+        try await install(Download(file: crxURL, chromeID: nil))
+    }
+
+    static func install(_ download: Download, replacing existingURL: URL? = nil) async throws {
         let extensionsDir = try ExtensionStorage.extensionsDirectory()
-        
-        var extID = UUID().uuidString
-        if let original = originalURL?.absoluteString, let range = original.range(of: "x=id%3D") {
-            let afterId = original[range.upperBound...]
-            if let endRange = afterId.range(of: "%26") {
-                let extracted = String(afterId[..<endRange.lowerBound])
-                if extracted.range(of: #"^[a-p]{32}$"#, options: .regularExpression) != nil {
-                    extID = extracted
-                }
-            }
-        }
-        
-        let dest = existingURL ?? extensionsDir.appendingPathComponent(extID)
+        let chromeID = download.chromeID
+        let dest = existingURL ?? extensionsDir.appendingPathComponent(chromeID ?? UUID().uuidString)
         let staging = extensionsDir.appendingPathComponent(".install-\(UUID().uuidString)")
         let backup = extensionsDir.appendingPathComponent(".backup-\(UUID().uuidString)")
         let fileManager = FileManager.default
@@ -3092,7 +3209,7 @@ enum CRXInstaller {
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         
         do {
-            try extractCRX(at: crxURL, to: staging)
+            try extractCRX(at: download.file, to: staging)
             
             let manifestURL = findManifest(in: staging)
             
@@ -3103,6 +3220,18 @@ enum CRXInstaller {
             }
             
             let root = manifestURL.deletingLastPathComponent()
+            let resolvedStaging = staging.resolvingSymlinksInPath()
+            let resolvedRoot = root.resolvingSymlinksInPath()
+            let expectedRoot = root.path == staging.path
+                ? resolvedStaging
+                : resolvedStaging.appendingPathComponent(root.lastPathComponent)
+            guard resolvedRoot.path == expectedRoot.path else {
+                throw CocoaError(.fileReadInvalidFileName)
+            }
+            if let chromeID {
+                try ExtensionStorage.writeChromeStoreIdentity(chromeID, at: root)
+                try ExtensionStorage.prepareChromeStoreCompatibility(at: root)
+            }
             // Ask WebKit to parse the staged extension before touching the live copy.
             _ = try await WKWebExtension(resourceBaseURL: root)
             let hadExistingInstall = fileManager.fileExists(atPath: dest.path)
@@ -3123,7 +3252,7 @@ enum CRXInstaller {
                 throw error
             }
 
-            WebExtensionManager.shared.loadExtension(from: dest)
+            WebExtensionManager.shared.reloadInstalledExtension(at: dest)
 
             // When the manifest was nested, its parent staging directory remains.
             if fileManager.fileExists(atPath: staging.path) {
@@ -3145,8 +3274,8 @@ enum CRXInstaller {
         Task {
             do {
                 let crx = try await download(from: url)
-                defer { try? FileManager.default.removeItem(at: crx) }
-                try await install(from: crx, originalURL: url)
+                defer { try? FileManager.default.removeItem(at: crx.file) }
+                try await install(crx)
                 
                 // Update UI state on main thread
                 DispatchQueue.main.async {
