@@ -1,3 +1,4 @@
+#if os(macOS)
 import Darwin
 import Foundation
 import OSLog
@@ -306,3 +307,4 @@ final class NativeMessagingManager {
         }
     }
 }
+#endif

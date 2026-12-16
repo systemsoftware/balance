@@ -2720,8 +2720,10 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
     
     @Published var contexts: [WKWebExtensionContext] = []
     private var contextURLs: [WKWebExtensionContext: URL] = [:]
+    #if os(macOS)
     private var chromeNativeMessagingIDs: [WKWebExtensionContext: String] = [:]
     private let nativeMessaging = NativeMessagingManager()
+    #endif
     
     @Published var popupWebView: WKWebView?
     @Published var popupContext: WKWebExtensionContext?
@@ -2831,6 +2833,7 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         completionHandler(newState, nil)
     }
     
+    #if os(macOS)
     func webExtensionController(_ controller: WKWebExtensionController, sendMessage message: Any,
                                 toApplicationWithIdentifier identifier: String?, for extensionContext: WKWebExtensionContext,
                                 replyHandler: @escaping (Any?, Error?) -> Void) {
@@ -2843,6 +2846,7 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         nativeMessaging.connect(port, from: extensionContext,
                                 chromeID: chromeNativeMessagingIDs[extensionContext], completion: completionHandler)
     }
+    #endif
 
     func controller(for profile: String) -> WKWebExtensionController {
         let key = profile.isEmpty ? "default" : profile
@@ -2901,7 +2905,9 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
 
     private func registerInstallation(_ context: WKWebExtensionContext, at url: URL) {
         contextURLs[context] = url
+        #if os(macOS)
         chromeNativeMessagingIDs[context] = ExtensionStorage.chromeStoreIdentity(at: url)
+        #endif
     }
 
     private func grantManifestPermissions(to context: WKWebExtensionContext) {
@@ -2942,7 +2948,9 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         Task { @MainActor in
             do {
                 guard !contextURLs.values.contains(where: { $0.path == url.path }) else { return }
+                #if os(macOS)
                 try ExtensionStorage.prepareChromeStoreCompatibility(at: url)
+                #endif
                 let ext = try await WKWebExtension(resourceBaseURL: url)
                 guard !contextURLs.values.contains(where: { $0.path == url.path }) else { return }
                 var representativeContext: WKWebExtensionContext?
@@ -2984,8 +2992,10 @@ final class WebExtensionManager: NSObject, ObservableObject, WKWebExtensionContr
         guard let url = contextURLs[context] else { return }
         let profileContexts = contextURLs.filter { $0.value == url }.map(\.key)
         for profileContext in profileContexts {
+            #if os(macOS)
             chromeNativeMessagingIDs.removeValue(forKey: profileContext)
             nativeMessaging.disconnect(context: profileContext)
+            #endif
             try? profileContext.webExtensionController?.unload(profileContext)
             contextURLs.removeValue(forKey: profileContext)
         }
@@ -3048,6 +3058,7 @@ enum ExtensionStorage {
         guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     }
 
+    #if os(macOS)
     static func prepareChromeStoreCompatibility(at url: URL) throws {
         guard chromeStoreIdentity(at: url) == "pejdijmoenmkgeppbflobdenhhabjlaj" else { return }
 
@@ -3069,6 +3080,7 @@ enum ExtensionStorage {
             }
         }
     }
+    #endif
 
     static func extensionsDirectory() throws -> URL {
         let base = try FileManager.default.url(
@@ -3230,7 +3242,9 @@ enum CRXInstaller {
             }
             if let chromeID {
                 try ExtensionStorage.writeChromeStoreIdentity(chromeID, at: root)
+                #if os(macOS)
                 try ExtensionStorage.prepareChromeStoreCompatibility(at: root)
+                #endif
             }
             // Ask WebKit to parse the staged extension before touching the live copy.
             _ = try await WKWebExtension(resourceBaseURL: root)
